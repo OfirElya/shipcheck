@@ -1,0 +1,24 @@
+name: ShipCheck Pre-Flight Audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  shipcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci && npm run build
+      - name: Run ShipCheck on repository
+        run: node dist/cli.js . --fail-on critical --format markdown --out shipcheck-report.md
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shipcheck-report
+          path: shipcheck-report.md

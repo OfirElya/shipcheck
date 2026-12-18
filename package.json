@@ -1,0 +1,34 @@
+{
+  "name": "shipcheck",
+  "version": "1.0.0",
+  "description": "Zero-dependency pre-flight security & production readiness scanner for AI-built apps (Lovable, Bolt, Cursor, Replit).",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "shipcheck": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "demo": "npm run build && node dist/cli.js examples/broken-vibe-app && node dist/cli.js examples/broken-vibe-app --format html --out shipcheck-demo-report.html",
+    "test": "npm run build && node --test tests/*.test.ts"
+  },
+  "keywords": [
+    "security",
+    "scanner",
+    "cli",
+    "lovable",
+    "bolt",
+    "cursor",
+    "stripe-webhooks",
+    "firestore-rules",
+    "supabase-rls",
+    "pre-flight"
+  ],
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
