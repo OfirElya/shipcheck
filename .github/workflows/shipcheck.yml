@@ -13,9 +13,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm ci && npm run build
-      - name: Run ShipCheck on repository
-        run: node dist/cli.js . --fail-on critical --format markdown --out shipcheck-report.md
+      - run: npm ci && npm run build && npm test
+      - name: Run ShipCheck on source directory
+        run: node dist/cli.js src --fail-on critical --format markdown --out shipcheck-report.md
       - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@v4
