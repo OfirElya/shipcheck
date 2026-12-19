@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Finding, ScanOptions, ScanReport } from "./types.js";
 
-export const SHIPCHECK_VERSION = "1.0.0";
+export const SHIPCHECK_VERSION = "1.1.0";
 
 const DEFAULT_IGNORE_DIRS = new Set([
   "node_modules",
@@ -69,6 +69,40 @@ function isCodeFile(ext: string): boolean {
 
 function isTestFile(relPath: string): boolean {
   return /(^|\/)(__tests__|tests?|spec|mocks?)(\/|$)|\.(test|spec)\.[a-z]+$/i.test(relPath);
+}
+
+function isLikelyClientFile(relPath: string, content: string): boolean {
+  if (
+    /(^|\/)(api|server|actions|supabase\/functions|scripts|cli)(\/|$)/i.test(relPath) ||
+    /(^|\/)(route|middleware)\.(?:ts|js|mjs|cjs)$/i.test(relPath)
+  ) {
+    return false;
+  }
+  const head = content.slice(0, 240);
+  if (/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*["']use client["']/.test(head)) {
+    return true;
+  }
+  return (
+    /(^|\/)(components|hooks|contexts?|client|views|screens)(\/|$)/i.test(relPath) ||
+    /\.(tsx|jsx)$/i.test(relPath)
+  );
+}
+
+function hasSupabaseVerifyJwtDisabled(
+  fileContents: Map<string, string>,
+  configRelPath: string,
+  fnName: string,
+): boolean {
+  const toml = fileContents.get(configRelPath);
+  if (!toml) return false;
+  const escaped = fnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sectionRegex = new RegExp(
+    `\\[functions\\.(?:"${escaped}"|'${escaped}'|${escaped})\\]([\\s\\S]*?)(?=\\n\\s*\\[|$)`,
+    "i",
+  );
+  const match = toml.match(sectionRegex);
+  if (!match) return false;
+  return /^\s*verify_jwt\s*=\s*false\b/m.test(match[1]);
 }
 
 function redactSecret(line: string, match: string): string {
@@ -345,10 +379,94 @@ export function scanDirectory(targetDir: string, options: ScanOptions = {}): Sca
           fix: "Scope write policies to the authenticated owner, e.g. `USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)`.",
         });
       }
+
+      // DB-003: Overly broad SQL RLS policy granting access to any authenticated user without row ownership
+      const policyBlockRegex = /CREATE\s+POLICY\b[\s\S]{0,400}?;/gi;
+      let bm: RegExpExecArray | null;
+      while ((bm = policyBlockRegex.exec(content)) !== null) {
+        const block = bm[0];
+        const hasAnyAuthOnly =
+          /(?:USING|WITH\s+CHECK)\s*\(\s*(?:auth\.uid\(\)\s+IS\s+NOT\s+NULL|auth\.role\(\)\s*=\s*'authenticated')\s*\)/i.test(
+            block,
+          );
+        const hasOwnershipCheck =
+          /auth\.uid\(\)\s*=|=\s*auth\.uid\(\)|\bEXISTS\s*\(|\bIN\s*\(\s*SELECT\b/i.test(block);
+        if (hasAnyAuthOnly && !hasOwnershipCheck) {
+          const line = lineNumberAt(content, bm.index);
+          findings.push({
+            ruleId: "DB-003",
+            severity: "high",
+            category: "database-rules",
+            title: "Overly broad SQL RLS policy allows any logged-in user",
+            file: relPath,
+            line,
+            snippet: (lines[line - 1] ?? block).trim().slice(0, 140),
+            whyItMatters:
+              "Policies checking only `auth.uid() IS NOT NULL` or `auth.role() = 'authenticated'` let any signed-up account read or alter other users' private rows.",
+            fix: "Enforce per-row ownership (e.g., `USING (auth.uid() = user_id)`) or verify organization membership via an `EXISTS (SELECT ...)` check.",
+          });
+        }
+      }
     }
 
     if (!isCodeFile(ext) || isTestFile(relPath)) {
       continue;
+    }
+
+    // SEC-004: Supabase service_role key referenced in browser/client code
+    if (isLikelyClientFile(relPath, content)) {
+      lines.forEach((lineText, idx) => {
+        if (/^\s*(?:\/\/|\*)/.test(lineText)) return;
+        if (publicSecretRegex.test(lineText)) {
+          publicSecretRegex.lastIndex = 0;
+          return;
+        }
+        publicSecretRegex.lastIndex = 0;
+        if (/\b(?:SUPABASE_)?SERVICE_ROLE(?:_KEY)?\b/.test(lineText)) {
+          findings.push({
+            ruleId: "SEC-004",
+            severity: "critical",
+            category: "secrets",
+            title: "Supabase service_role key referenced in client/browser code",
+            file: relPath,
+            line: idx + 1,
+            snippet: lineText.trim().slice(0, 140),
+            whyItMatters:
+              "The Supabase `service_role` key bypasses all Row Level Security (RLS) rules. Using it inside client components or browser code exposes full admin database access.",
+            fix: "Use the public anon key with strict RLS policies in browser code, and move `service_role` queries into a server-only API route or Edge Function.",
+          });
+        }
+      });
+    }
+
+    // WH-003: Supabase Edge Function webhook missing verify_jwt = false in supabase/config.toml
+    const edgeFnMatch = relPath.match(
+      /^((?:.*\/)?)supabase\/functions\/([^/]+)\/index\.(?:ts|js|mjs)$/i,
+    );
+    if (edgeFnMatch) {
+      const prefix = edgeFnMatch[1];
+      const fnName = edgeFnMatch[2];
+      const looksLikeWebhook =
+        /(?:webhook|stripe|paddle|lemonsqueezy|svix|resend)/i.test(fnName) ||
+        /(?:constructEvent|stripe-signature|svix-signature)/i.test(content);
+      if (looksLikeWebhook) {
+        const configRelPath = `${prefix}supabase/config.toml`;
+        if (!hasSupabaseVerifyJwtDisabled(fileContents, configRelPath, fnName)) {
+          const line = 1;
+          findings.push({
+            ruleId: "WH-003",
+            severity: "high",
+            category: "webhooks",
+            title: `Supabase Edge Function \`${fnName}\` missing \`verify_jwt = false\``,
+            file: relPath,
+            line,
+            snippet: (lines[0] ?? relPath).trim().slice(0, 140),
+            whyItMatters:
+              "Supabase Edge Functions enforce Supabase user JWT verification by default (`401 Unauthorized`). External providers like Stripe don't send a Supabase JWT, so live webhooks silently fail before your code runs.",
+            fix: `Add \`[functions.${fnName}]\` with \`verify_jwt = false\` in \`${configRelPath}\` (or deploy with \`--no-verify-jwt\`) and verify the webhook signature inside the handler.`,
+          });
+        }
+      }
     }
 
     // WH-001: Stripe constructEvent with parsed JSON body

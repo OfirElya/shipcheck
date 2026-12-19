@@ -32,7 +32,9 @@ describe("ShipCheck Scanner Rules", () => {
     assert.ok(ruleIds.has("SEC-002"), "Expected SEC-002 (VITE_SUPABASE_SERVICE_ROLE_KEY)");
     assert.ok(ruleIds.has("DB-001"), "Expected DB-001 (open firestore.rules)");
     assert.ok(ruleIds.has("DB-002"), "Expected DB-002 (missing SQL RLS / open policy)");
+    assert.ok(ruleIds.has("DB-003"), "Expected DB-003 (overly broad auth.uid() IS NOT NULL RLS)");
     assert.ok(ruleIds.has("WH-001"), "Expected WH-001 (parsed JSON Stripe webhook)");
+    assert.ok(ruleIds.has("WH-003"), "Expected WH-003 (Edge Function webhook missing verify_jwt = false)");
     assert.ok(ruleIds.has("AUTH-001"), "Expected AUTH-001 (wildcard CORS + credentials)");
     assert.ok(ruleIds.has("COST-001"), "Expected COST-001 (unbounded LLM call)");
     assert.ok(ruleIds.has("HYG-001"), "Expected HYG-001 (hardcoded localhost)");
@@ -73,6 +75,64 @@ describe("ShipCheck Scanner Rules", () => {
         assert.ok(ids.has("SEC-003"));
         assert.ok(ids.has("WH-002"));
         assert.ok(ids.has("HYG-002"));
+      },
+    );
+  });
+
+  it("detects overly broad Supabase RLS (DB-003), client service_role usage (SEC-004), and Edge Function JWT webhook trap (WH-003)", () => {
+    withTempProject(
+      {
+        ".gitignore": ".env\n",
+        "supabase/migrations/002_rls.sql": `
+CREATE TABLE public.orders (id uuid PRIMARY KEY, user_id uuid NOT NULL);
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "any_signed_in_can_read" ON public.orders FOR SELECT USING (auth.uid() IS NOT NULL);
+`,
+        "src/components/AdminExport.tsx": `"use client";
+import { createClient } from "@supabase/supabase-js";
+export const admin = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+`,
+        "supabase/functions/stripe-webhook/index.ts": `Deno.serve(async (req: Request) => {
+  const raw = await req.text();
+  const sig = req.headers.get("stripe-signature");
+  return new Response(JSON.stringify({ ok: Boolean(raw && sig) }));
+});
+`,
+      },
+      (dir) => {
+        const report = scanDirectory(dir);
+        const ids = new Set(report.findings.map((f) => f.ruleId));
+        assert.ok(ids.has("DB-003"), "Expected DB-003 for USING (auth.uid() IS NOT NULL)");
+        assert.ok(ids.has("SEC-004"), "Expected SEC-004 for service_role in client component");
+        assert.ok(ids.has("WH-003"), "Expected WH-003 for Edge Function webhook missing verify_jwt = false");
+      },
+    );
+  });
+
+  it("does not false-positive on server-side service_role, owner-scoped RLS, or verify_jwt = false Edge Functions", () => {
+    withTempProject(
+      {
+        ".gitignore": ".env\n",
+        "supabase/config.toml": `[functions.stripe-webhook]\nverify_jwt = false\n`,
+        "supabase/migrations/001_clean.sql": `
+CREATE TABLE public.orders (id uuid PRIMARY KEY, user_id uuid NOT NULL);
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "owner_only" ON public.orders FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+`,
+        "src/app/api/admin/route.ts": `export async function POST() { return Response.json({ ok: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY) }); }\n`,
+        "supabase/functions/stripe-webhook/index.ts": `Deno.serve(async (req: Request) => {
+  const raw = await req.text();
+  const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, Deno.env.get("STRIPE_WEBHOOK_SECRET")!);
+  return new Response(event.id);
+});
+`,
+        "supabase/functions/generate-summary/index.ts": `Deno.serve(async () => new Response("ok"));\n`,
+      },
+      (dir) => {
+        const report = scanDirectory(dir);
+        assert.equal(report.findings.length, 0, `Unexpected findings: ${JSON.stringify(report.findings)}`);
+        assert.equal(report.score, 100);
+        assert.equal(report.grade, "A");
       },
     );
   });

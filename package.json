@@ -1,17 +1,36 @@
 {
-  "name": "shipcheck",
-  "version": "1.0.0",
-  "description": "Zero-dependency pre-flight security & production readiness scanner for AI-built apps (Lovable, Bolt, Cursor, Replit).",
+  "name": "shipcheck-preflight",
+  "version": "1.1.0",
+  "description": "Zero-dependency pre-flight security & production readiness scanner for AI-built apps (Lovable, Bolt, Cursor, Replit, v0).",
   "type": "module",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "bin": {
-    "shipcheck": "dist/cli.js"
+    "shipcheck": "dist/cli.js",
+    "shipcheck-preflight": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "homepage": "https://shipcheck-audit.cloud.run",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OfirElya/shipcheck.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OfirElya/shipcheck/issues"
   },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "demo": "npm run build && node dist/cli.js examples/broken-vibe-app && node dist/cli.js examples/broken-vibe-app --format html --out shipcheck-demo-report.html",
-    "test": "npm run build && node --test tests/*.test.ts"
+    "test": "npm run build && node --test tests/*.test.ts",
+    "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
     "security",
@@ -20,10 +39,12 @@
     "lovable",
     "bolt",
     "cursor",
+    "replit",
     "stripe-webhooks",
     "firestore-rules",
     "supabase-rls",
-    "pre-flight"
+    "pre-flight",
+    "vibe-coding"
   ],
   "license": "MIT",
   "dependencies": {},
